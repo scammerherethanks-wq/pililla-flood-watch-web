@@ -4,7 +4,7 @@ import GISMap from "@/components/map/GISMap";
 import { useSensorStations, useEvacuationCenters } from "@/hooks/useData";
 import { useFloodRisk } from "@/hooks/useFloodRisk";
 import { Map as MapIcon, Radio, Building2, Activity, Navigation, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 export default function GIS() {
   const { barangays, loading: bLoading, lastEventAt } = useFloodRisk();
@@ -14,7 +14,7 @@ export default function GIS() {
   // "Updated Xs ago" ticker
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(Date.now()), 10000);
     return () => clearInterval(id);
   }, []);
   const sinceLabel = (() => {
@@ -29,6 +29,68 @@ export default function GIS() {
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
   const [routingDestination, setRoutingDestination] = useState<{ lat: number; lng: number; name: string } | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
+  const [routeCoords, setRouteCoords] = useState<[number, number][]>([]);
+  const [routeStatus, setRouteStatus] = useState<string | null>(null);
+
+  // Ask a road router for a complete road geometry. Never draw a straight
+  // line between the GPS location and the evacuation center.
+  useEffect(() => {
+    setRouteCoords([]);
+    if (!routingDestination) {
+      setRouteStatus(null);
+      return;
+    }
+    if (!userLocation) {
+      setRouteStatus("Enable location access to calculate a road route.");
+      return;
+    }
+    const controller = new AbortController();
+    const [lng, lat] = userLocation;
+    const url = `https://router.project-osrm.org/route/v1/driving/${lng},${lat};${routingDestination.lng},${routingDestination.lat}?overview=full&geometries=geojson&steps=false`;
+    setRouteStatus("Calculating road route...");
+    fetch(url, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Routing service unavailable");
+        return response.json();
+      })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        const route = data?.routes?.[0];
+        const coords = route?.geometry?.coordinates;
+        if (data.code !== "Ok" || !Array.isArray(coords) || coords.length < 2) {
+          throw new Error("No drivable route found");
+        }
+        const snapDistances = (data.waypoints ?? []).map((p: { distance?: number }) => p.distance ?? Infinity);
+        if (snapDistances.length !== 2 || snapDistances.some((d: number) => !Number.isFinite(d) || d > 150)) {
+          throw new Error("Location or evacuation center is too far from a mapped road. Check the center coordinates.");
+        }
+        const valid = coords.filter((p: unknown): p is [number, number] =>
+          Array.isArray(p) && p.length >= 2 &&
+          Number.isFinite(p[0]) && Number.isFinite(p[1]) &&
+          Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90
+        );
+        if (valid.length < 2) throw new Error("Invalid routing geometry");
+        // Reject discontinuous road geometries instead of drawing straight diagonals.
+        const radians = (deg: number) => deg * Math.PI / 180;
+        const hasGap = valid.slice(1).some(([lng2, lat2], i) => {
+          const [lng1, lat1] = valid[i];
+          const dLat = radians(lat2 - lat1);
+          const dLng = radians(lng2 - lng1);
+          const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(dLng / 2) ** 2;
+          return 12742000 * Math.asin(Math.min(1, Math.sqrt(a))) > 1000;
+        });
+        if (hasGap) throw new Error("Routing geometry contains a gap. Refusing to display a misleading route.");
+        setRouteCoords(valid);
+        setRouteStatus(`Road route: ${(route.distance / 1000).toFixed(1)} km, approximately ${Math.round(route.duration / 60)} min by car. Check local flood and road conditions.`);
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        setRouteCoords([]);
+        setRouteStatus(error instanceof Error ? error.message : "Route unavailable");
+      });
+    return () => controller.abort();
+  }, [userLocation, routingDestination]);
+
 
   // Get user's current location on mount
   useEffect(() => {
@@ -68,22 +130,24 @@ export default function GIS() {
   };
   // ---------------------------------
 
-  const mapBarangays = barangays
+  const mapBarangays = useMemo(() => barangays
     .filter(b => b.lat != null && b.lng != null)
     .map(b => ({
       id: b.id, name: b.name, lat: Number(b.lat), lng: Number(b.lng),
       population: b.population, elevation_m: b.elevation_m,
       risk_score: b.risk_score,
       risk_level: b.risk_level,
-    }));
+    })), [barangays]);
     
-  const mapSensors = sensors
+  const mapSensors = useMemo(() => sensors
     .filter(s => s.lat != null && s.lng != null)
-    .map(s => ({ id: s.id, name: s.name, lat: Number(s.lat), lng: Number(s.lng), status: s.status, type: s.type }));
+    .map(s => ({ id: s.id, name: s.name, lat: Number(s.lat), lng: Number(s.lng), status: s.status, type: s.type })), [sensors]);
     
-  const mapCenters = centers
+  const mapCenters = useMemo(() => centers
     .filter(c => c.lat != null && c.lng != null)
-    .map(c => ({ id: c.id, name: c.name, lat: Number(c.lat), lng: Number(c.lng), capacity: c.capacity, occupancy: c.occupancy }));
+    .map(c => ({ id: c.id, name: c.name, lat: Number(c.lat), lng: Number(c.lng), capacity: c.capacity, occupancy: c.occupancy })), [centers]);
+
+  const mapRoutes = useMemo(() => routeCoords.length ? [{ coords: routeCoords }] : [], [routeCoords]);
 
   return (
     <div className="space-y-6">
@@ -100,7 +164,7 @@ export default function GIS() {
       )}
 
       <div className="relative">
-        <div className="absolute top-3 right-16 z-20 glass-panel px-3 py-1.5 flex items-center gap-2 pointer-events-none">
+        <div className="absolute top-[4.4rem] left-3 right-3 sm:left-auto sm:right-16 sm:top-3 z-20 glass-panel px-3 py-1.5 flex items-center justify-center gap-2 pointer-events-none w-fit max-w-[calc(100%-1.5rem)] mx-auto sm:mx-0">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full rounded-full bg-primary opacity-75 animate-ping" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
@@ -111,9 +175,14 @@ export default function GIS() {
           </span>
         </div>
 
-        {/* --- NEW: Route Status Panel --- */}
+        {routeStatus && (
+          <div className="absolute bottom-16 right-3 z-20 glass-panel px-3 py-2 text-xs max-w-[280px]" role="status">
+            {routeStatus}
+          </div>
+        )}
+        {/* --- Route Status Panel --- */}
         {routingDestination && (
-          <div className="absolute top-3 left-3 z-20 glass-panel px-3 py-2 flex items-center gap-3">
+          <div className="absolute top-28 left-3 right-3 sm:top-16 sm:right-auto z-20 glass-panel px-3 py-2 flex items-center gap-3 w-fit max-w-[calc(100%-1.5rem)]">
             <Navigation className="h-4 w-4 text-primary animate-pulse" />
             <div className="flex flex-col">
               <span className="mono-font text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -135,6 +204,7 @@ export default function GIS() {
 
         <GISMap
           className="h-[640px]"
+          routes={mapRoutes}
           barangays={mapBarangays}
           sensors={mapSensors}
           centers={mapCenters}

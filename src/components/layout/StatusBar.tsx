@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Menu, X, Satellite, Activity, LogIn, LogOut, Shield, User as UserIcon } from "lucide-react";
+import ThemeToggle from "./ThemeToggle";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
@@ -59,8 +60,10 @@ export default function StatusBar({ onMenuToggle, navOpen }: Props) {
           </div>
         </div>
 
+        <ThemeToggle />
+
         {/* Auth */}
-        <div className="flex items-center gap-2 ml-2">
+        <div className="flex items-center gap-2 ml-1">
           {user ? (
             <>
               <span className="hidden sm:inline-flex items-center gap-2 px-2.5 py-1.5 rounded border border-primary/30 bg-primary/10 text-xs">

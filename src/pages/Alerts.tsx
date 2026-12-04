@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Bell, BellRing, Loader2, Mail, MessageSquare, Trash2, Volume2, X } from "lucide-react";
+import { Bell, BellRing, Loader2, Trash2, X } from "lucide-react";
+import LiveCameraPlayer from "@/components/mission/LiveCameraPlayer";
 import { Panel, PageHeader, RiskBadge } from "@/components/mission/Panel";
 import { EmptyState } from "@/components/mission/EmptyState";
 import { useAlerts, type Alert } from "@/hooks/useData";
@@ -28,8 +29,6 @@ export default function Alerts() {
   const visibleAlerts = alerts.filter(alert =>
     !deletedAlertIds.has(alert.id) && !dismissedAlertIds.has(alert.id)
   );
-  const critical = dismissalsLoading ? undefined : visibleAlerts.find(a => a.level === "critical");
-  const [showModal, setShowModal] = useState(true);
 
   async function manageAlert() {
     if (!alertToManage || saving) return;
@@ -68,7 +67,7 @@ export default function Alerts() {
       <PageHeader
         code="07"
         title="Alert System"
-        subtitle="Color-coded warnings, real-time banner alerts, and SMS/email/voice broadcast structure."
+        subtitle="Real-time community alerts and live camera monitoring."
       />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -86,7 +85,7 @@ export default function Alerts() {
         ))}
       </div>
 
-      <Panel label="LIVE FEED" title={`${visibleAlerts.length} Active Alert${visibleAlerts.length === 1 ? "" : "s"}`}>
+      <Panel label="ALERT FEED" title={`${visibleAlerts.length} Active Alert${visibleAlerts.length === 1 ? "" : "s"}`}>
         {loading || dismissalsLoading ? null : visibleAlerts.length === 0 ? (
           <EmptyState
             icon={<Bell className="h-5 w-5" />}
@@ -129,43 +128,9 @@ export default function Alerts() {
         )}
       </Panel>
 
-      <Panel label="BROADCAST CHANNELS" title="Multi-Channel Alert Dispatch (Ready)">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[
-            { icon: <MessageSquare className="h-5 w-5" />, name: "SMS Broadcast", note: "Configure with Twilio" },
-            { icon: <Mail className="h-5 w-5" />, name: "Email Cascade", note: "Configure SMTP" },
-            { icon: <Volume2 className="h-5 w-5" />, name: "Voice Sirens", note: "Field hardware" },
-            { icon: <Bell className="h-5 w-5" />, name: "Push Notifications", note: "Mobile app (planned)" },
-          ].map(c => (
-            <div key={c.name} className="p-4 rounded bg-surface-2/60 border border-primary/15 text-center">
-              <div className="mx-auto h-10 w-10 rounded grid place-items-center bg-primary/10 text-primary border border-primary/30 mb-2">{c.icon}</div>
-              <div className="font-semibold text-sm">{c.name}</div>
-              <div className="mono-label mt-1">{c.note}</div>
-            </div>
-          ))}
-        </div>
+      <Panel label="CAMERA MONITORING" title="Live Camera View">
+        <LiveCameraPlayer />
       </Panel>
-
-      {showModal && critical && (
-        <div className="fixed inset-0 z-[60] grid place-items-center bg-background/80 backdrop-blur-md p-4 animate-fade-in">
-          <div className="glass-panel max-w-lg w-full border-risk-critical/60 animate-critical-pulse p-6">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <BellRing className="h-7 w-7 text-risk-critical animate-flicker" />
-                <div>
-                  <div className="mono-label text-risk-critical">PRIORITY ALPHA</div>
-                  <h3 className="display-font text-xl font-bold text-risk-critical text-glow-critical">{critical.title}</h3>
-                </div>
-              </div>
-              <button onClick={() => setShowModal(false)} className="text-muted-foreground hover:text-foreground"><X className="h-5 w-5" /></button>
-            </div>
-            {critical.message && <p className="text-sm mt-4">{critical.message}</p>}
-            <a href="/evacuation" className="mt-5 inline-block w-full text-center px-4 py-3 rounded bg-gradient-critical text-white font-bold shadow-glow-critical">
-              FIND SAFEST ROUTE NOW
-            </a>
-          </div>
-        </div>
-      )}
 
       <AlertDialog open={!!alertToManage} onOpenChange={open => !open && !saving && setAlertToManage(null)}>
         <AlertDialogContent>

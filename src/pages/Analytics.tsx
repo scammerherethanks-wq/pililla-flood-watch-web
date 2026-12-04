@@ -2,6 +2,7 @@ import { Panel, PageHeader, RiskBadge } from "@/components/mission/Panel";
 import { EmptyState } from "@/components/mission/EmptyState";
 import { useFloodReadings, useBarangays } from "@/hooks/useData";
 import { useState } from "react";
+import { exportSensorHistory, type ExportFormat } from "@/lib/exportSensorHistory";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, CartesianGrid,
@@ -17,35 +18,12 @@ export default function Analytics() {
   const { data: readings, loading: readingsLoading } = useFloodReadings();
   const { data: barangays } = useBarangays();
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
-
-  function downloadReadingHistory() {
-    const columns = ["Recorded At", "Station ID", "Rainfall (mm)", "Water Level (m)", "Soil Moisture (%)", "Wind Speed", "Image URL"];
-    const rows = readings.map(reading => [
-      reading.recorded_at,
-      reading.station_id ?? "",
-      reading.rainfall_mm?.toString() ?? "",
-      reading.water_level_m?.toString() ?? "",
-      reading.soil_moisture_percent?.toString() ?? "",
-      reading.wind_speed?.toString() ?? "",
-      reading.image_url ?? "",
-    ]);
-    const csv = [columns, ...rows]
-      .map(row => row.map(value => `"${value.replace(/"/g, '""')}"`).join(","))
-      .join("\r\n");
-    const file = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `flood-reading-history-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  const [imageFailed, setImageFailed] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("csv");
 
   const trend = [...readings].slice(0, 24).reverse().map(r => ({
     time: new Date(r.recorded_at).toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: false }),
-    wind_speed: r.wind_speed ?? 0,
+    wind_speed: (r.wind_speed ?? 0) * 3.6,
     water_level: r.water_level_m ?? 0,
     image_url: r.image_url ?? ""
   }));
@@ -71,7 +49,7 @@ export default function Analytics() {
                   <YAxis yAxisId="l" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10, fontFamily: "JetBrains Mono" }} stroke="hsl(var(--primary) / 0.3)" />
                   <YAxis yAxisId="r" orientation="right" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10, fontFamily: "JetBrains Mono" }} stroke="hsl(var(--risk-high) / 0.3)" />
                   <Tooltip {...tt} />
-                  <Bar yAxisId="l" dataKey="wind_speed" fill="hsl(var(--primary) / 0.6)" name="Wind Speed m/s" />
+                  <Bar yAxisId="l" dataKey="wind_speed" fill="hsl(var(--primary) / 0.6)" name="Wind Speed km/h" />
                   <Line yAxisId="r" type="monotone" dataKey="water_level" stroke="hsl(var(--risk-high))" strokeWidth={2} dot={false} name="Water (m)" />
                 </ComposedChart>
               </ResponsiveContainer>
@@ -103,15 +81,29 @@ export default function Analytics() {
         label="EVENT LOG"
         title="Recent Sensor Readings"
         action={
-          <button
-            type="button"
-            onClick={downloadReadingHistory}
-            disabled={readingsLoading || readings.length === 0}
-            className="inline-flex items-center gap-2 rounded border border-primary/40 px-3 py-1.5 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Download History
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="sensor-export-format" className="mono-font text-[10px] tracking-widest text-muted-foreground">EXPORT AS</label>
+            <select
+              id="sensor-export-format"
+              value={exportFormat}
+              onChange={e => setExportFormat(e.target.value as ExportFormat)}
+              aria-label="Sensor history export format"
+              className="min-h-9 rounded border border-primary/40 bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
+            >
+              <option value="csv">CSV (.csv)</option>
+              <option value="excel">Excel (.xlsx)</option>
+              <option value="pdf">PDF (.pdf)</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => exportSensorHistory(readings, exportFormat)}
+              disabled={readingsLoading || readings.length === 0}
+              className="inline-flex min-h-9 items-center gap-2 rounded border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary transition hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export History
+            </button>
+          </div>
         }
       >
         {trend.length === 0 ? (
@@ -132,7 +124,7 @@ export default function Analytics() {
                 {trend.slice(-10).reverse().map((t, i) => (
                   <tr key={i} className="border-b border-primary/5 hover:bg-primary/5">
                     <td className="py-2 pr-3">{t.time}</td>
-                    <td className="py-2 pr-3 tabular-nums">{t.wind_speed.toFixed(1)} m/s</td>
+                    <td className="py-2 pr-3 tabular-nums">{t.wind_speed.toFixed(1)} km/h</td>
                     <td className="py-2 pr-3 tabular-nums">{t.water_level.toFixed(2)} m</td>
                     <td className="py-2 pr-3">
                       {t.water_level > 2.0 ? <RiskBadge level="high" /> : t.water_level > 1.5 ? <RiskBadge level="moderate" /> : <RiskBadge level="low" />}
@@ -141,7 +133,7 @@ export default function Analytics() {
                       {t.image_url ? (
                         <button
                           type="button"
-                          onClick={() => setSelectedImage(t.image_url)}
+                          onClick={() => { setImageFailed(false); setSelectedImage(t.image_url); }}
                           aria-label={`Open sensor image recorded at ${t.time}`}
                           className="inline-flex items-center gap-1.5 text-primary hover:underline"
                         >
@@ -163,13 +155,20 @@ export default function Analytics() {
       <Dialog open={selectedImage !== null} onOpenChange={(open) => !open && setSelectedImage(null)}>
         <DialogContent className="max-w-5xl border-primary/20 bg-background p-4 sm:p-6">
           <DialogTitle className="sr-only">Sensor image</DialogTitle>
-          {selectedImage && (
+          {selectedImage && (imageFailed ? (
+            <div role="alert" className="space-y-3 p-4 text-sm">
+              <p className="font-semibold text-risk-high">Snapshot could not be loaded.</p>
+              <p className="text-muted-foreground">The image may be missing from Supabase Storage, its link may have expired, or the storage bucket may not allow access. Check the Raspberry Pi upload log and the saved image URL.</p>
+              <a href={selectedImage} target="_blank" rel="noopener noreferrer" className="text-primary underline break-words">Open saved image URL in a new tab</a>
+            </div>
+          ) : (
             <img
               src={selectedImage}
               alt="Flood sensor reading"
-              className="max-h-[75vh] w-full object-contain"
+              onError={() => setImageFailed(true)}
+              className="max-h-[75vh] w-full object-contain" style={{ transform: "rotate(180deg)" }}
             />
-          )}
+          ))}
         </DialogContent>
       </Dialog>
     </div>

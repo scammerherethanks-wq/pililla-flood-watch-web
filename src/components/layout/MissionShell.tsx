@@ -6,6 +6,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
 import StatusBar from "./StatusBar";
+import { supabase } from "@/integrations/supabase/client";
 import AlertBanner from "./AlertBanner";
 
 const NAV = [
@@ -15,7 +16,7 @@ const NAV = [
   { to: "/weather", label: "Weather & Forecast", icon: CloudRain, code: "04" },
   { to: "/centers", label: "Evacuation Centers", icon: Building2, code: "05" },
   { to: "/alerts", label: "Alert System", icon: Bell, code: "06" },
-  { to: "/admin", label: "Mission Control", icon: Shield, code: "07" },
+  { to: "/admin", label: "Mission Control", icon: Shield, code: "07", adminOnly: true },
   { to: "/analytics", label: "Data Visualization", icon: BarChart3, code: "08" },
   { to: "/admin/users", label: "Admin Panel", icon: Users, code: "09", adminOnly: true },
 ];
@@ -24,6 +25,52 @@ export default function MissionShell() {
   const location = useLocation();
   const { isAdmin } = useAuth();
   const [navOpen, setNavOpen] = useState(false);
+  const [deviceHealth, setDeviceHealth] = useState<Record<string, boolean>>({
+    wind: false, water_level: false, camera: false,
+  });
+  const [lastTelemetryAt, setLastTelemetryAt] = useState<string | null>(null);
+  const deviceCount = Object.values(deviceHealth).filter(Boolean).length;
+
+  // Device checks are reported by the Pi, not inferred from regular readings.
+  // A report expires after 90 seconds so powering off the Pi goes offline.
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const { data, error } = await supabase
+          .from("device_health" as any)
+          .select("device_id,connected,checked_at");
+        if (error) throw error;
+        if (!active) return;
+        const now = Date.now();
+        const next: Record<string, boolean> = { wind: false, water_level: false, camera: false };
+        let mostRecent = 0;
+        for (const row of (data ?? []) as unknown as Array<{device_id: string; connected: boolean; checked_at: string}>) {
+          const checked = new Date(row.checked_at).getTime();
+          if (Object.prototype.hasOwnProperty.call(next, row.device_id) && Number.isFinite(checked)) {
+            next[row.device_id] = row.connected === true && checked <= now + 10000 && now - checked < 90000;
+            mostRecent = Math.max(mostRecent, checked);
+          }
+        }
+        setDeviceHealth(next);
+        setLastTelemetryAt(mostRecent ? new Date(mostRecent).toISOString() : null);
+      } catch {
+        if (active) {
+          setDeviceHealth({ wind: false, water_level: false, camera: false });
+          setLastTelemetryAt(null);
+        }
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 15000);
+    const onVisibility = () => { if (document.visibilityState === "visible") void refresh(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   // Close mobile nav on route change
   useEffect(() => { setNavOpen(false); }, [location.pathname]);
@@ -57,7 +104,7 @@ export default function MissionShell() {
               <NavLink
                 key={item.to}
                 to={item.to}
-                end={item.to === "/"}
+                end
                 className={({ isActive }) =>
                   cn(
                     "group flex items-center gap-3 px-3 py-2.5 rounded text-sm transition-all relative overflow-hidden",
@@ -85,10 +132,10 @@ export default function MissionShell() {
                 <span className="mono-label">SYSTEM STATUS</span>
               </div>
               <div className="space-y-1.5 text-xs">
-                <Stat label="Sensors online" value="5/6" tone="ok" />
+                <Stat label="Devices online" value={`${deviceCount}/3`} tone={deviceCount === 3 ? "ok" : deviceCount ? "warn" : "crit"} />
                 <Stat label="ML model" value="v2.1.3" tone="ok" />
                 <Stat label="Sat. uplink" value="STABLE" tone="ok" />
-                <Stat label="Last sync" value="0:42s" tone="ok" />
+                <Stat label="Last health check" value={lastTelemetryAt ? new Date(lastTelemetryAt).toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" }) : "No data"} tone={deviceCount === 3 ? "ok" : "crit"} />
               </div>
             </div>
           </nav>
@@ -102,8 +149,10 @@ export default function MissionShell() {
           />
         )}
 
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 animate-fade-in">
-          <Outlet />
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">
+          <div key={location.pathname} className="mission-page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

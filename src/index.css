@@ -80,10 +80,71 @@
     --sidebar-ring: 188 100% 55%;
   }
 
-  /* Force dark theme — this is mission control */
   .dark {
     color-scheme: dark;
   }
+
+  /* Light theme overrides for the full dashboard. */
+  .light {
+    color-scheme: light;
+    --background: 210 30% 97%;
+    --foreground: 220 45% 12%;
+
+    --surface-0: 0 0% 100%;
+    --surface-1: 210 25% 96%;
+    --surface-2: 210 22% 92%;
+    --surface-3: 210 20% 87%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 218 35% 16%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 218 35% 16%;
+
+    --primary: 198 96% 24%;
+    --primary-foreground: 0 0% 100%;
+    --primary-glow: 198 92% 29%;
+
+    --secondary: 210 22% 91%;
+    --secondary-foreground: 218 35% 18%;
+    --muted: 210 22% 91%;
+    --muted-foreground: 216 25% 30%;
+    --accent: 195 90% 90%;
+    --accent-foreground: 218 35% 18%;
+
+    --border: 210 18% 78%;
+    --grid-line: 210 30% 45% / 0.07;
+    --input: 210 20% 90%;
+    --ring: 198 96% 24%;
+
+    --gradient-mission: linear-gradient(180deg, hsl(210 30% 98%), hsl(210 25% 94%));
+    --gradient-panel: linear-gradient(135deg, hsl(0 0% 100% / 0.98), hsl(210 25% 97% / 0.98));
+    --shadow-panel: 0 6px 22px hsl(215 30% 35% / 0.10), inset 0 1px 0 hsl(0 0% 100%);
+
+    --sidebar-background: 0 0% 100%;
+    --sidebar-foreground: 218 35% 22%;
+    --sidebar-primary: 198 96% 24%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 210 25% 93%;
+    --sidebar-accent-foreground: 198 96% 22%;
+    --sidebar-border: 210 18% 82%;
+    --sidebar-ring: 198 96% 24%;
+
+    /* Darker status colors so warnings stay readable on white */
+    --risk-low: 207 92% 29%;
+    --risk-moderate: 32 100% 25%;
+    --risk-high: 18 95% 32%;
+    --risk-critical: 0 76% 38%;
+    --success: 147 80% 21%;
+    --warning: 32 100% 25%;
+    --destructive: 0 76% 38%;
+    --glow-primary: 0 0 12px hsl(var(--primary) / 0.18);
+    --glow-critical: 0 0 18px hsl(var(--risk-critical) / 0.3);
+  }
+
+  html.light .text-primary\/80 { color: hsl(var(--primary)); }
+  html.light .text-muted-foreground\/60 { color: hsl(var(--muted-foreground)); }
+  html.light .text-glow, html.light .text-glow-critical { text-shadow: none; }
+  html.light .leaflet-tooltip.gis-label { text-shadow: 0 0 4px #fff, 0 0 4px #fff; }
 }
 
 @layer base {
@@ -103,11 +164,11 @@
   }
 
   input, textarea, select {
-    color: #000000 !important;
+    color: hsl(var(--foreground)) !important;
   }
 
   input::placeholder, textarea::placeholder {
-    color: rgba(0, 0, 0, 0.55) !important;
+    color: hsl(var(--muted-foreground)) !important;
   }
 
   /* Global subtle grid overlay */
@@ -255,7 +316,7 @@
   50% { box-shadow: 0 0 32px hsl(var(--risk-critical) / 0.8); border-color: hsl(var(--risk-critical)); }
 }
 
-/* Leaflet tweaks to fit mission-control dark theme */
+/* Leaflet tweaks to fit mission-control theme in both modes. */
 .leaflet-mission { background: hsl(var(--surface-1)); }
 .leaflet-container { font-family: 'JetBrains Mono', monospace; background: hsl(var(--surface-1)); }
 .leaflet-control-attribution {
@@ -296,4 +357,27 @@
   text-shadow: 0 0 4px #000, 0 0 4px #000;
   padding: 0;
 }
-.leaflet-tooltip.gis-label::before { display: none; }
+
+/* Motion polish: lightweight transforms, no layout shifts or moving map tiles. */
+@keyframes mission-page-arrive {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.mission-page-enter { animation: mission-page-arrive 260ms cubic-bezier(.2,.8,.2,1) both; }
+.mission-page-enter .glass-panel-hover,
+.mission-page-enter .leaflet-control-zoom a {
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+.mission-page-enter nav a, .mission-page-enter button {
+  -webkit-tap-highlight-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mission-page-enter { animation: none !important; }
+  .mission-page-enter .glass-panel-hover,
+  .mission-page-enter .leaflet-control-zoom a { transition: none !important; }
+}
+
+/* Shelter cards enter gently after async data loads. */
+@keyframes shelter-card-reveal { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.shelter-card-enter { animation: shelter-card-reveal 320ms cubic-bezier(.2,.8,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { .shelter-card-enter { animation: none !important; } }

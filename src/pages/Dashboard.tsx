@@ -1,11 +1,14 @@
-import { CloudRain, Wind, Droplets, Sprout, Satellite, Construction, Shield, AlertTriangle, Map as MapIcon, Inbox } from "lucide-react";
+import { CloudRain, Wind, Droplets, Shield, AlertTriangle, Map as MapIcon, Inbox } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Panel, MissionCard, RiskBadge, PageHeader } from "@/components/mission/Panel";
 import { EmptyState } from "@/components/mission/EmptyState";
 import {
   useBarangays, useSensorStations, useEvacuationCenters, useAlerts, useFloodReadings,
 } from "@/hooks/useData";
+import { useOpenMeteo } from "@/hooks/useOpenMeteo";
+import { useLiveSensorReading } from "@/hooks/useLiveSensorReading";
 import { predictFlood, type FloodFeatures } from "@/lib/floodModel";
+import { calculateFloodRiskIndex } from "@/lib/floodRiskIndex";
 import {
   ResponsiveContainer, AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
 } from "recharts";
@@ -19,14 +22,14 @@ const chartTooltip = {
   labelStyle: { color: "hsl(var(--muted-foreground))" },
 };
 
-const RISK_RANK: Record<string, number> = { critical: 4, high: 3, moderate: 2, low: 1 };
-
 export default function Dashboard() {
   const { data: barangays } = useBarangays();
   const { data: sensors } = useSensorStations();
   const { data: centers } = useEvacuationCenters();
   const { data: alerts } = useAlerts();
   const { data: readings } = useFloodReadings();
+  const { reading: liveReading } = useLiveSensorReading();
+  const { nextHourRainfall: forecastRainfall, error: weatherRainError } = useOpenMeteo();
 
   const recent = readings.slice(0, 24);
   const avg = (arr: (number | null | undefined)[]) => {
@@ -52,7 +55,7 @@ export default function Dashboard() {
 
   const trend = [...recent].reverse().map(r => ({
     time: new Date(r.recorded_at).toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", hour12: false }),
-    wind_speed: r.wind_speed ?? 0,
+    wind_speed: (r.wind_speed ?? 0) * 3.6,
     water_level: r.water_level_m ?? 0,
   }));
 
@@ -61,7 +64,9 @@ export default function Dashboard() {
   const criticalAlerts = alerts.filter(a => a.level === "critical").length;
   const highAlerts = alerts.filter(a => a.level === "high").length;
 
-  const topAlertLevel = alerts[0]?.level as "low" | "moderate" | "high" | "critical" | undefined;
+  const freshLive = !!liveReading && Number.isFinite(Date.parse(liveReading.updated_at)) && (Date.now() - Date.parse(liveReading.updated_at)) < 90000 && (Date.now() - Date.parse(liveReading.updated_at)) > -10000;
+  const floodIndex = freshLive ? calculateFloodRiskIndex(liveReading?.water_level_m, liveReading?.wind_speed) : null;
+  const sensorRisk = floodIndex?.category ?? null;
 
   return (
     <div className="space-y-6">
@@ -81,12 +86,11 @@ export default function Dashboard() {
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <MissionCard
-          label="FLOOD RISK INDEX"
-          value={pred ? pred.risk_score : "—"}
-          unit={pred ? "/ 100" : undefined}
-          tone={pred?.risk_level ?? "low"}
+          label="FLOOD RISK ALERT"
+          value={sensorRisk ? sensorRisk.toUpperCase() : "—"}
+          tone={sensorRisk ?? "default"}
           icon={<AlertTriangle className="h-5 w-5" />}
-          sub={pred ? <RiskBadge level={pred.risk_level} /> : <span className="mono-label">No readings yet</span>}
+          sub={floodIndex ? <span className="mono-font">FRI {floodIndex.score.toFixed(1)}/100 · experimental</span> : <span className="mono-label">Awaiting valid, fresh sensor data</span>}
         />
         <MissionCard
           label="ACTIVE ALERTS"
@@ -111,14 +115,13 @@ export default function Dashboard() {
         />
       </div>
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <Telemetry icon={<CloudRain className="h-4 w-4" />} label="RAINFALL (avg)" value={hasReadings ? features.rainfall_mm.toFixed(1) : "—"} unit="mm" />
-        <Telemetry icon={<Droplets className="h-4 w-4" />} label="WATER LEVEL" value={hasReadings ? features.water_level_m.toFixed(2) : "—"} unit="m" />
-        <Telemetry icon={<Wind className="h-4 w-4" />} label="WIND SPEED" value={hasReadings ? features.wind_speed.toFixed(2) : "—"} unit="m/s" />
-        <Telemetry icon={<Sprout className="h-4 w-4" />} label="SOIL MOISTURE" value={hasReadings ? features.soil_moisture_percent.toFixed(0) : "—"} unit="%" />
-        <Telemetry icon={<Satellite className="h-4 w-4" />} label="SAT. NDWI" value="—" />
-        <Telemetry icon={<Construction className="h-4 w-4" />} label="ROAD CONDITION" value="—" unit="/ 100" />
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Telemetry icon={<CloudRain className="h-4 w-4" />} label="RAINFALL FORECAST (NEXT HOUR)" value={forecastRainfall !== null ? forecastRainfall.toFixed(1) : "—"} unit="mm" />
+        <Telemetry icon={<Droplets className="h-4 w-4" />} label="WATER LEVEL · LIVE" value={liveReading?.water_level_m != null ? liveReading.water_level_m.toFixed(2) : "—"} unit="m" />
+        <Telemetry icon={<Wind className="h-4 w-4" />} label="WIND SPEED · LIVE" value={liveReading?.wind_speed != null ? (liveReading.wind_speed * 3.6).toFixed(2) : "—"} unit="km/h" />
       </div>
+
+      {weatherRainError && <p className="text-xs text-muted-foreground">Open-Meteo rainfall forecast: {weatherRainError}</p>}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Panel
@@ -147,7 +150,7 @@ export default function Dashboard() {
                   <XAxis dataKey="time" tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10, fontFamily: "JetBrains Mono" }} stroke="hsl(var(--primary) / 0.3)" />
                   <YAxis tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 10, fontFamily: "JetBrains Mono" }} stroke="hsl(var(--primary) / 0.3)" />
                   <Tooltip {...chartTooltip} />
-                  <Area type="monotone" dataKey="wind_speed" name="Wind Speed (m/s)" stroke="hsl(var(--primary))" strokeWidth={2} fill="url(#g-wind)" />
+                  <Area type="monotone" dataKey="wind_speed" name="Wind Speed (km/h)" stroke="hsl(var(--primary))" strokeWidth={2} fill="url(#g-wind)" />
                   <Area type="monotone" dataKey="water_level" name="Water (m)" stroke="hsl(var(--risk-high))" strokeWidth={2} fill="url(#g-water)" />
                 </AreaChart>
               </ResponsiveContainer>

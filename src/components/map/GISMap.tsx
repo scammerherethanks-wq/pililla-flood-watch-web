@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import { useTheme } from "next-themes";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "leaflet.heat";
-import { Layers, MapPin, Droplets, Building2, Radio } from "lucide-react";
+import { Layers, MapPin, Droplets, Building2, Radio, ChevronDown, X } from "lucide-react";
 import { PILILLA_CENTER } from "@/data/pililla";
 import { cn } from "@/lib/utils";
 
@@ -33,13 +34,13 @@ export interface MapCenter {
   occupancy?: number | null;
 }
 
-type LayerKey = "satellite" | "heatmap" | "barangays" | "centers" | "sensors";
+type LayerKey = "heatmap" | "barangays" | "centers" | "sensors";
 
 interface Props {
   defaultLayers?: Partial<Record<LayerKey, boolean>>;
   userLocation?: [number, number] | null; // [lng, lat] (kept for API compat)
   routes?: { coords: [number, number][]; color?: string; dashed?: boolean }[]; // coords as [lng, lat]
-  styleVariant?: "satellite" | "dark" | "terrain";
+  styleVariant?: "satellite" | "dark" | "terrain" | "streets";
   className?: string;
   barangays?: MapBarangay[];
   sensors?: MapSensor[];
@@ -58,6 +59,11 @@ const RISK_COLOR: Record<string, string> = {
 
 // Tile providers — all free, no key required
 const TILE_LAYERS = {
+  streets: {
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    attribution: "© OpenStreetMap contributors",
+    maxZoom: 19,
+  },
   satellite: {
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
@@ -75,17 +81,18 @@ const TILE_LAYERS = {
   },
 } as const;
 
-export default function GISMap({
+function GISMap({
   defaultLayers,
   userLocation,
   routes,
-  styleVariant = "satellite",
+  styleVariant = "streets",
   className,
   barangays = [],
   sensors = [],
   centers = [],
   onReady,
 }: Props) {
+  const { resolvedTheme } = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
@@ -96,8 +103,10 @@ export default function GISMap({
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const userMarkerRef = useRef<L.Marker | null>(null);
 
+  const [baseMap, setBaseMap] = useState<"streets" | "satellite">("streets");
+  const [mobileLayersOpen, setMobileLayersOpen] = useState(false);
+  const [mobileLegendOpen, setMobileLegendOpen] = useState(false);
   const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
-    satellite: true,
     heatmap: true,
     barangays: true,
     centers: true,
@@ -111,10 +120,19 @@ export default function GISMap({
     const map = L.map(containerRef.current, {
       center: [PILILLA_CENTER[1], PILILLA_CENTER[0]],
       zoom: 10,
-      zoomControl: true,
+      zoomControl: false,
       attributionControl: true,
     });
+    // Keep Leaflet zoom buttons away from the mobile layers menu.
+    L.control.zoom({ position: "topright" }).addTo(map);
     mapRef.current = map;
+    let resizeFrame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = requestAnimationFrame(() => map.invalidateSize({ pan: false, debounceMoveend: true }));
+    });
+    observer.observe(containerRef.current);
+    const frame = requestAnimationFrame(() => map.invalidateSize({ pan: false }));
 
     barangayLayerRef.current = L.layerGroup().addTo(map);
     sensorLayerRef.current = L.layerGroup().addTo(map);
@@ -124,6 +142,9 @@ export default function GISMap({
     onReady?.(map);
 
     return () => {
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(resizeFrame);
+      observer.disconnect();
       map.remove();
       mapRef.current = null;
       tileRef.current = null;
@@ -145,12 +166,16 @@ export default function GISMap({
       map.removeLayer(tileRef.current);
       tileRef.current = null;
     }
-    const cfg = TILE_LAYERS[styleVariant];
-    tileRef.current = L.tileLayer(cfg.url, {
+    const cfg = TILE_LAYERS[baseMap === "satellite" ? "satellite" : styleVariant];
+    const url = cfg === TILE_LAYERS.dark && resolvedTheme === "light" ? cfg.url.replace("dark_all", "light_all") : cfg.url;
+    tileRef.current = L.tileLayer(url, {
       attribution: cfg.attribution,
       maxZoom: cfg.maxZoom,
+      keepBuffer: 2,
+      updateWhenIdle: true,
+      crossOrigin: true,
     }).addTo(map);
-  }, [styleVariant]);
+  }, [styleVariant, baseMap, resolvedTheme]);
 
   // Heatmap + barangay markers
   useEffect(() => {
@@ -271,7 +296,8 @@ export default function GISMap({
       iconAnchor: [9, 9],
     });
     userMarkerRef.current = L.marker([lat, lng], { icon }).addTo(map);
-    map.flyTo([lat, lng], 14, { duration: 0.8 });
+    // Avoid expensive map animations while mobile tiles and overlays load.
+    map.setView([lat, lng], 14, { animate: false });
   }, [userLocation]);
 
   // Routes
@@ -281,7 +307,8 @@ export default function GISMap({
     group.clearLayers();
     if (!routes) return;
     routes.forEach((r, i) => {
-      const latlngs = r.coords.map(([lng, lat]) => [lat, lng] as [number, number]);
+      const latlngs = r.coords.filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180).map(([lng, lat]) => [lat, lng] as [number, number]);
+      if (latlngs.length < 2) return;
       const line = L.polyline(latlngs, {
         color: r.color || "#00d4ff",
         weight: i === 0 ? 5 : 3,
@@ -296,10 +323,33 @@ export default function GISMap({
     <div className={cn("relative glass-panel hud-brackets overflow-hidden", className || "h-[600px]")}>
       <div ref={containerRef} className="absolute inset-0 z-0 leaflet-mission" />
 
-      <div className="absolute top-3 left-3 z-[500] glass-panel p-3 w-56 max-w-[calc(100%-1.5rem)]">
+      {/* On phones keep the map unobstructed until the user opens the layer menu. */}
+      <button
+        type="button"
+        aria-label={mobileLayersOpen ? "Close map layers" : "Open map layers"}
+        aria-controls="mobile-map-layers"
+        aria-expanded={mobileLayersOpen}
+        onClick={() => setMobileLayersOpen(open => !open)}
+        className="absolute top-3 left-3 z-[510] md:hidden inline-flex min-h-11 items-center gap-2 rounded-lg border border-primary/50 bg-background/95 px-3 py-2 text-xs font-semibold text-primary shadow-lg backdrop-blur-md transition-[transform,background-color,border-color,box-shadow] duration-200 ease-out active:scale-[0.97] hover:border-primary hover:bg-surface-2 motion-reduce:transition-none"
+      >
+        {mobileLayersOpen ? <X className="h-4 w-4" /> : <Layers className="h-4 w-4" />}
+        <span>{mobileLayersOpen ? "CLOSE LAYERS" : "MAP LAYERS"}</span>
+        {!mobileLayersOpen && <ChevronDown className="h-4 w-4" />}
+      </button>
+      <div
+        id="mobile-map-layers"
+        className={cn(
+          "absolute left-3 top-16 z-[500] glass-panel w-60 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-5rem)] overflow-y-auto p-3 shadow-xl origin-top-left transition-[opacity,transform,visibility] duration-200 ease-out md:top-3 md:block md:w-56 md:opacity-100 md:visible md:translate-y-0 md:scale-100 motion-reduce:transition-none",
+          mobileLayersOpen ? "visible opacity-100 translate-y-0 scale-100 pointer-events-auto" : "invisible opacity-0 -translate-y-2 scale-95 pointer-events-none md:pointer-events-auto",
+        )}
+      >
         <div className="flex items-center gap-2 mb-2">
           <Layers className="h-3.5 w-3.5 text-primary" />
           <span className="mono-label">MAP LAYERS</span>
+        </div>
+        <div className="flex gap-1 mb-3" role="group" aria-label="Base map">
+          <button type="button" onClick={() => setBaseMap("streets")} className={cn("flex-1 text-xs rounded border px-2 py-1", baseMap === "streets" ? "border-primary text-primary bg-primary/15" : "border-primary/20")}>Road map</button>
+          <button type="button" onClick={() => setBaseMap("satellite")} className={cn("flex-1 text-xs rounded border px-2 py-1", baseMap === "satellite" ? "border-primary text-primary bg-primary/15" : "border-primary/20")}>Satellite</button>
         </div>
         <div className="space-y-1.5">
           <LayerToggle icon={<Droplets />} label="Flood Risk Heatmap" k="heatmap" layers={layers} setLayers={setLayers} />
@@ -308,22 +358,40 @@ export default function GISMap({
           <LayerToggle icon={<Radio />} label="Sensor Stations" k="sensors" layers={layers} setLayers={setLayers} />
         </div>
         <div className="mt-3 pt-3 border-t border-primary/15 mono-font text-[10px] text-muted-foreground">
-          Tiles: OSM / Esri · No API key required
+          Road map: OpenStreetMap · Satellite: Esri
         </div>
       </div>
 
-      <div className="absolute bottom-3 left-3 z-[500] glass-panel p-3">
-        <div className="mono-label mb-2">RISK SCALE</div>
-        <div className="flex items-center gap-3 text-[11px] mono-font">
-          {(["low", "moderate", "high", "critical"] as const).map((k) => (
-            <div key={k} className="flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-sm"
-                style={{ background: RISK_COLOR[k], boxShadow: `0 0 6px ${RISK_COLOR[k]}` }}
-              />
-              <span className="capitalize text-foreground/80">{k}</span>
-            </div>
-          ))}
+      {/* Attribution remains visible at the bottom. Mobile legend sits above it. */}
+      <div className="absolute bottom-9 left-3 z-[500] md:bottom-9">
+        <button
+          type="button"
+          aria-label={mobileLegendOpen ? "Close risk scale" : "Show risk scale"}
+          aria-expanded={mobileLegendOpen}
+          aria-controls="mobile-risk-legend"
+          onClick={() => setMobileLegendOpen(v => !v)}
+          className="md:hidden glass-panel flex items-center gap-2 rounded-lg px-3 py-2 text-[11px] font-semibold text-primary shadow-lg transition-colors duration-200 hover:bg-surface-2"
+        >
+          <span className="h-2.5 w-2.5 rounded-full bg-risk-moderate" />
+          RISK SCALE
+          <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200", mobileLegendOpen && "rotate-180")} />
+        </button>
+        <div
+          id="mobile-risk-legend"
+          className={cn(
+            "glass-panel p-3 absolute bottom-full left-0 mb-2 w-[min(290px,calc(100vw-3.5rem))] md:static md:mb-0 md:w-auto shadow-lg origin-bottom-left transition-[opacity,transform,visibility] duration-200 motion-reduce:transition-none",
+            mobileLegendOpen ? "visible opacity-100 translate-y-0 scale-100" : "invisible opacity-0 translate-y-2 scale-95 pointer-events-none md:visible md:opacity-100 md:translate-y-0 md:scale-100 md:pointer-events-auto",
+          )}
+        >
+          <div className="mono-label mb-2">RISK SCALE</div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] mono-font">
+            {(["low", "moderate", "high", "critical"] as const).map(k => (
+              <div key={k} className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm" style={{ background: RISK_COLOR[k], boxShadow: `0 0 6px ${RISK_COLOR[k]}` }} />
+                <span className="capitalize text-foreground/80">{k}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -331,6 +399,8 @@ export default function GISMap({
     </div>
   );
 }
+
+export default memo(GISMap);
 
 function LayerToggle({
   icon,
@@ -350,7 +420,7 @@ function LayerToggle({
     <button
       onClick={() => setLayers({ ...layers, [k]: !on })}
       className={cn(
-        "w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition border",
+        "w-full min-h-10 flex items-center gap-2 px-2 py-2 rounded text-xs transition-[background-color,border-color,color,transform] duration-200 ease-out active:scale-[0.98] border motion-reduce:transition-none",
         on
           ? "bg-primary/15 text-primary border-primary/40"
           : "text-muted-foreground border-transparent hover:bg-primary/5",
